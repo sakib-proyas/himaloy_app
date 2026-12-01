@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:dio/dio.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/storage/secure_storage_service.dart';
@@ -72,6 +73,25 @@ class _LoginScreenState extends State<LoginScreen> {
         });
       }
     } catch (e) {
+      if (e is DioException) {
+        if (e.response != null && e.response?.data != null) {
+          final resData = e.response?.data;
+          if (resData is Map && resData['message'] != null) {
+            setState(() {
+              _errorMessage = resData['message'].toString();
+            });
+            return;
+          }
+        }
+        if (e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.receiveTimeout ||
+            e.type == DioExceptionType.sendTimeout) {
+          setState(() {
+            _errorMessage = 'Connection timed out. Please check your internet connection.';
+          });
+          return;
+        }
+      }
       setState(() {
         _errorMessage = 'Network connection error. Please verify backend connection.';
       });
@@ -96,7 +116,6 @@ class _LoginScreenState extends State<LoginScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Logo & Header
                 // Official Himaloy Agro Care Brand Logo
                 Image.asset(
                   'assets/logo.png',
@@ -204,4 +223,3 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 }
-
