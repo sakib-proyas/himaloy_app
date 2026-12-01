@@ -16,6 +16,7 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   final ApiClient _apiClient = ApiClient();
+  final TextEditingController _searchCtrl = TextEditingController();
 
   late String _selectedReportKey;
   bool _isLoading = false;
@@ -115,8 +116,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
         // Fallback filter for Customer Ledger for non-admin officers
         final user = widget.currentUser;
         if (key == 'customer_ledger' && data is List && user != null && !user.isAdmin && user.role.toLowerCase() != 'admin' && user.role.toLowerCase() != 'superadmin') {
+          final userName = user.name.toLowerCase();
           final empName = (user.employee?.name ?? user.name).toLowerCase();
           final empId = user.employee?.id;
+          final nameParts = userName.split(' ').where((s) => s.length > 2).toList();
 
           try {
             final custRes = await _apiClient.get(ApiConstants.customers);
@@ -128,23 +131,37 @@ class _ReportsScreenState extends State<ReportsScreen> {
               for (final c in rawCustList) {
                 final officerId = c['officer_id'];
                 final officerStr = (c['officer'] ?? '').toString().toLowerCase();
-                if ((empId != null && officerId == empId) ||
-                    (officerStr.isNotEmpty && (officerStr.contains(empName) || empName.contains(officerStr)))) {
+                bool isAssigned = false;
+                if (empId != null && officerId == empId) isAssigned = true;
+                if (officerStr.isNotEmpty) {
+                  if (officerStr.contains(userName) || userName.contains(officerStr)) isAssigned = true;
+                  if (officerStr.contains(empName) || empName.contains(officerStr)) isAssigned = true;
+                  for (final part in nameParts) {
+                    if (officerStr.contains(part)) isAssigned = true;
+                  }
+                }
+
+                if (isAssigned) {
                   if (c['id'] != null) assignedCustIds.add(c['id']);
-                  if (c['name'] != null) assignedCustNames.add((c['name'] ?? '').toString().toLowerCase());
+                  if (c['name'] != null) assignedCustNames.add((c['name'] ?? '').toString().toLowerCase().trim());
                 }
               }
 
               data = data.where((item) {
                 final cid = item['id'] ?? item['customer_id'];
-                final cname = (item['name'] ?? item['customer_name'] ?? '').toString().toLowerCase();
+                final cname = (item['name'] ?? item['customer_name'] ?? '').toString().toLowerCase().trim();
                 final officerId = item['officer_id'];
                 final officerStr = (item['officer'] ?? '').toString().toLowerCase();
 
                 if (cid != null && assignedCustIds.contains(cid)) return true;
-                if (cname.isNotEmpty && assignedCustNames.contains(cname)) return true;
+                if (cname.isNotEmpty && assignedCustNames.any((n) => cname.contains(n) || n.contains(cname))) return true;
                 if (empId != null && officerId == empId) return true;
-                if (officerStr.isNotEmpty && (officerStr.contains(empName) || empName.contains(officerStr))) return true;
+                if (officerStr.isNotEmpty) {
+                  if (officerStr.contains(userName) || userName.contains(officerStr)) return true;
+                  for (final part in nameParts) {
+                    if (officerStr.contains(part)) return true;
+                  }
+                }
                 return false;
               }).toList();
             }
@@ -196,7 +213,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     selected: isSelected,
                     selectedColor: AppTheme.primaryGreen,
                     backgroundColor: Colors.white,
-                    onSelected: (_) => _fetchReport(entry.key),
+                    onSelected: (_) {
+                      _searchCtrl.clear();
+                      _fetchReport(entry.key);
+                    },
                   ),
                 );
               }).toList(),
@@ -226,6 +246,26 @@ class _ReportsScreenState extends State<ReportsScreen> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 12),
+                          // Search Box for Reports
+                          if (_selectedReportKey != 'summary')
+                            TextField(
+                              controller: _searchCtrl,
+                              decoration: InputDecoration(
+                                hintText: 'Search customer name, ID, phone, territory...',
+                                prefixIcon: const Icon(Icons.search),
+                                suffixIcon: _searchCtrl.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(Icons.clear),
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          setState(() {});
+                                        },
+                                      )
+                                    : null,
+                              ),
+                              onChanged: (_) => setState(() {}),
+                            ),
                           const Divider(height: 24),
                           Expanded(child: _buildReportDataView()),
                         ],
@@ -242,6 +282,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (_reportData == null) {
       return const Center(child: Text('No data recorded for this report.'));
     }
+
+    final query = _searchCtrl.text.toLowerCase().trim();
 
     // 1. Executive Summary Report
     if (_selectedReportKey == 'summary') {
@@ -308,10 +350,25 @@ class _ReportsScreenState extends State<ReportsScreen> {
       );
     }
 
+    // Helper to filter report list items
+    List filterList(List list) {
+      if (query.isEmpty) return list;
+      return list.where((item) {
+        final map = item as Map<String, dynamic>;
+        final name = (map['name'] ?? map['customer_name'] ?? map['product_name'] ?? map['product'] ?? map['officer_name'] ?? map['sales_representative'] ?? '').toString().toLowerCase();
+        final cid = (map['customer_id'] ?? map['id'] ?? map['sku'] ?? map['collection_no'] ?? '').toString().toLowerCase();
+        final prop = (map['proprietor_name'] ?? map['officer'] ?? map['employee_collector'] ?? '').toString().toLowerCase();
+        final phone = (map['phone'] ?? '').toString().toLowerCase();
+        final territory = (map['territory'] ?? map['region'] ?? map['factory_base'] ?? '').toString().toLowerCase();
+
+        return name.contains(query) || cid.contains(query) || prop.contains(query) || phone.contains(query) || territory.contains(query);
+      }).toList();
+    }
+
     // 2. Customer Due Collection by Employee
     if (_selectedReportKey == 'customer_due_collection_by_employee' && _reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No collections recorded.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No collections matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
@@ -348,8 +405,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     // 3. Employee Product-Wise Sale
     if (_selectedReportKey == 'employee_product_wise_sale' && _reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No product sales recorded.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No product sales matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
@@ -376,8 +433,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     // 4. Employee Sale & Collection Performance
     if (_selectedReportKey == 'employee_sale_collection' && _reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No performance data found.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No performance data matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
@@ -404,8 +461,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     // 5. Product-Wise Sale Report
     if (_selectedReportKey == 'product_wise_sale' && _reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No sales found.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No sales matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
@@ -425,8 +482,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     // 6. Product Stock / Factory Stock / Raw Material Stock / Finished Goods Stock
     if ((_selectedReportKey == 'product_stock' || _selectedReportKey == 'factory_stock' || _selectedReportKey == 'raw_material_stock' || _selectedReportKey == 'finished_goods_stock') && _reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No stock items recorded.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No stock items matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
@@ -455,8 +512,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     // 7. Product Transfer Report
     if (_selectedReportKey == 'product_transfer' && _reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No transfer logs found.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No transfer logs matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
@@ -503,8 +560,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     // Default Generic List Renderer
     if (_reportData is List) {
-      final list = _reportData as List;
-      if (list.isEmpty) return const Center(child: Text('No data found for this report.'));
+      final list = filterList(_reportData as List);
+      if (list.isEmpty) return const Center(child: Text('No data matching search query.'));
 
       return ListView.builder(
         itemCount: list.length,
